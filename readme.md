@@ -22,7 +22,7 @@
 
 VisionVault is a self-hosted, AI-powered photo management platform that connects to **Google Photos** and **local storage** to bring intelligence to your entire photo library. It automatically detects duplicates, categorizes photos, recognizes faces, extracts text from documents, and lets you search your library using plain English.
 
-Built to scale to **100,000+ images** with asynchronous processing queues, vector search, and a modern React frontend.
+Images are stored in Cloudinary, and heavy AI processing runs in asynchronous background queues, so uploads and search stay responsive. Includes vector search and a modern React frontend.
 
 ---
 
@@ -39,7 +39,7 @@ Built to scale to **100,000+ images** with asynchronous processing queues, vecto
 | 📅 **Event Grouping** | Clusters photos into life events based on time, location, and visual similarity |
 | 🧠 **OCR** | Extracts text from images for full-text search inside photos |
 | 🗺️ **Travel Memories** | Visualizes your travel history with location-based event grouping |
-| ⚡ **Scalable** | Handles 100,000+ images via Redis queues and async background workers |
+| ⚡ **Async processing** | Redis (BullMQ) queues and background workers handle AI processing off the request path |
 
 ---
 
