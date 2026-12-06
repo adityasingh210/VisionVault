@@ -15,6 +15,9 @@ services:
         value: production
       - key: NODE_VERSION
         value: "22"
+      # Free plan has 512 MB; the worker computes search embeddings instead.
+      - key: REMOTE_TEXT_EMBEDDINGS
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
