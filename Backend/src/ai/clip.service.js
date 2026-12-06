@@ -1,6 +1,7 @@
 import { AutoTokenizer, AutoProcessor, CLIPTextModelWithProjection, CLIPVisionModelWithProjection, RawImage, env as transformersEnv } from "@xenova/transformers";
 import logger from "../lib/logger.js";
 import { Jimp } from "jimp";
+import { fetchImageBuffer } from "./../lib/imageFetch.js";
 transformersEnv.cacheDir = process.env.MODEL_CACHE_DIR ?? "./.model-cache";
 transformersEnv.allowLocalModels = true;
 
@@ -10,51 +11,59 @@ let tokenizer = null;
 let processor = null;
 let textModel = null;
 let visionModel = null;
-let modelsLoading = null;
+let textLoading = null;
+let visionLoading = null;
+
+// Text and vision halves load separately: the API server only needs the text
+// encoder (search queries), so it no longer pays for the vision model's
+// memory. The worker loads both. A failed load resets so it can be retried
+// (before, one failed download left a rejected promise cached forever).
+export function loadClipTextModel() {
+  if (tokenizer && textModel) return Promise.resolve();
+  if (!textLoading) {
+    textLoading = (async () => {
+      const start = Date.now();
+      [tokenizer, textModel] = await Promise.all([
+        AutoTokenizer.from_pretrained(MODEL_ID),
+        CLIPTextModelWithProjection.from_pretrained(MODEL_ID),
+      ]);
+      logger.info("CLIP text model loaded", { model: MODEL_ID, durationMs: Date.now() - start });
+    })().finally(() => {
+      textLoading = null;
+    });
+  }
+  return textLoading;
+}
+
+export function loadClipVisionModel() {
+  if (processor && visionModel) return Promise.resolve();
+  if (!visionLoading) {
+    visionLoading = (async () => {
+      const start = Date.now();
+      [processor, visionModel] = await Promise.all([
+        AutoProcessor.from_pretrained(MODEL_ID),
+        CLIPVisionModelWithProjection.from_pretrained(MODEL_ID),
+      ]);
+      logger.info("CLIP vision model loaded", { model: MODEL_ID, durationMs: Date.now() - start });
+    })().finally(() => {
+      visionLoading = null;
+    });
+  }
+  return visionLoading;
+}
 
 export async function loadClipModels() {
-  if (tokenizer && processor && textModel && visionModel) return;
-  if (modelsLoading) return modelsLoading;
-
-  modelsLoading = (async () => {
-    logger.info("Loading CLIP models", { model: MODEL_ID });
-    const start = Date.now();
-    [tokenizer, processor, textModel, visionModel] = await Promise.all([
-      AutoTokenizer.from_pretrained(MODEL_ID),
-      AutoProcessor.from_pretrained(MODEL_ID),
-      CLIPTextModelWithProjection.from_pretrained(MODEL_ID),
-      CLIPVisionModelWithProjection.from_pretrained(MODEL_ID),
-    ]);
-    logger.info("CLIP models loaded", { durationMs: Date.now() - start });
-    modelsLoading = null;
-  })();
-  return modelsLoading;
+  await Promise.all([loadClipTextModel(), loadClipVisionModel()]);
 }
-
-function toJpegUrl(url) {
-  return url.replace("/upload/", "/upload/f_jpg,q_auto/");
-}
-
-// Without a timeout, a slow/hanging Cloudinary response can hold the fetch
-// open indefinitely. The BullMQ worker only has `lockDuration` (5 min, see
-// worker.js) before the job is considered stalled and retried/duplicated —
-// better to fail fast here with a clear error than let that happen silently.
-const IMAGE_FETCH_TIMEOUT_MS = 20_000;
 
 export async function generateImageEmbedding(imageUrl) {
   if (!visionModel || !processor) {
-    await loadClipModels();
+    await loadClipVisionModel();
   }
 
   logger.debug("Fetching image for CLIP embedding");
   try {
-    const response = await fetch(toJpegUrl(imageUrl), {
-      signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
+    const buffer = await fetchImageBuffer(imageUrl);
 
     logger.debug("Decoding image with Jimp");
     const image = await Jimp.read(buffer);
@@ -88,7 +97,7 @@ export async function generateImageEmbedding(imageUrl) {
 }
 
 export async function generateTextEmbedding(text) {
-  if (!textModel || !tokenizer) await loadClipModels();
+  if (!textModel || !tokenizer) await loadClipTextModel();
   const textInputs = tokenizer([text], { padding: true, truncation: true });
   const { text_embeds } = await textModel(textInputs);
   return l2Normalize(Array.from(text_embeds.data));
