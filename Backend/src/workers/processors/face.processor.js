@@ -3,11 +3,7 @@
 import { randomUUID } from "crypto";
 import prisma from "../../config/database.js";
 import qdrantClient, { COLLECTIONS } from "../../config/qdrant.js";
-import {
-  detectFaces,
-  cosineSimilarity,
-  FACE_SIMILARITY_THRESHOLD,
-} from "../../ai/face.service.js";
+import { detectFaces } from "../../ai/face.service.js";
 import logger from "../../lib/logger.js";
 
 async function updateJobStatus(imageId, status, error = null) {
@@ -33,31 +29,44 @@ async function allJobsComplete(imageId) {
   return pending === 0;
 }
 
-async function assignCluster(userId, faceId, embedding) {
-  // Search top-5 nearest faces for this user
+// face-api descriptors are meant to be compared by Euclidean distance (same
+// person < ~0.6). Cosine similarity on them is high for almost any two faces,
+// so the old "cosine >= 0.82" rule put different people in one cluster.
+// Qdrant's cosine search is still used to fetch nearby candidates; the final
+// decision uses Euclidean distance on the returned vectors.
+const FACE_MATCH_MAX_DISTANCE = Number(process.env.FACE_MATCH_MAX_DISTANCE ?? 0.5);
+
+function euclidean(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += (a[i] - b[i]) ** 2;
+  return Math.sqrt(sum);
+}
+
+async function assignCluster(userId, faceId, embedding, imageId) {
   const searchResult = await qdrantClient.search(COLLECTIONS.FACE_EMBEDDINGS, {
     vector: embedding,
-    limit: 5,
+    limit: 10,
     filter: {
       must: [{ key: "user_id", match: { value: userId } }],
+      // Two faces in the same photo are never the same person.
+      must_not: [{ key: "image_id", match: { value: imageId } }],
     },
     with_payload: true,
+    with_vector: true,
   });
 
-  for (const hit of searchResult) {
-    if (hit.payload.face_id === faceId) continue;
+  const best = searchResult
+    .filter((hit) => hit.payload.face_id !== faceId && Array.isArray(hit.vector))
+    .map((hit) => ({ hit, distance: euclidean(embedding, hit.vector) }))
+    .filter(({ distance }) => distance <= FACE_MATCH_MAX_DISTANCE)
+    .sort((x, y) => x.distance - y.distance);
 
-    const similarity = hit.score;
-    if (similarity >= FACE_SIMILARITY_THRESHOLD) {
-      const existingFace = await prisma.face.findUnique({
-        where: { qdrantId: String(hit.payload.face_id) },
-        select: { clusterId: true },
-      });
-
-      if (existingFace?.clusterId) {
-        return existingFace.clusterId;
-      }
-    }
+  for (const { hit } of best) {
+    const existingFace = await prisma.face.findUnique({
+      where: { qdrantId: String(hit.payload.face_id) },
+      select: { clusterId: true },
+    });
+    if (existingFace?.clusterId) return existingFace.clusterId;
   }
 
   const cluster = await prisma.faceCluster.create({
@@ -114,6 +123,19 @@ export async function processFaceJob(job) {
 
   logger.info("Faces detected", { imageId, count: faces.length });
 
+  // A retried job (or a re-run) used to insert every face a second time,
+  // doubling face counts in People. Clear this image's old faces first.
+  const oldFaces = await prisma.face.findMany({
+    where: { imageId },
+    select: { qdrantId: true },
+  });
+  if (oldFaces.length) {
+    await qdrantClient
+      .delete(COLLECTIONS.FACE_EMBEDDINGS, { wait: true, points: oldFaces.map((f) => f.qdrantId) })
+      .catch((err) => logger.warn("Old face vector cleanup failed", { imageId, error: err.message }));
+    await prisma.face.deleteMany({ where: { imageId } });
+  }
+
   for (const face of faces) {
     const faceId = randomUUID();
     try {
@@ -136,7 +158,7 @@ export async function processFaceJob(job) {
       logger.error("Qdrant face upsert failed", { imageId, faceId, error: err.message });
       throw err;
     }
-    const clusterId = await assignCluster(image.userId, faceId, face.embedding);
+    const clusterId = await assignCluster(image.userId, faceId, face.embedding, imageId);
     await prisma.face.create({
       data: {
         id: faceId,
