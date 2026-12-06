@@ -22,8 +22,9 @@ import { closeEmbeddingQueue } from "./queues/embedding.queue.js";
 import { closeOcrQueue } from "./queues/ocr.queue.js";
 import { closeFaceQueue } from "./queues/face.queue.js";
 import { closeCategoryQueue } from "./queues/category.queue.js";
+import { TEXT_EMBEDDING_QUEUE, closeTextEmbeddingQueue } from "./queues/text-embedding.queue.js";
 
-import { loadClipModels } from "../ai/clip.service.js";
+import { loadClipModels, generateTextEmbedding } from "../ai/clip.service.js";
 import { loadCategoryEmbeddings } from "../ai/category.service.js";
 import { loadFaceModels } from "../ai/face.service.js";
 
@@ -36,6 +37,7 @@ import { closeEventQueue } from "./queues/event.queue.js";
 import { seedCategories } from "./processors/category.processor.js";
 
 let worker = null;
+let textWorker = null;
 
 async function processJob(job) {
   switch (job.name) {
@@ -68,6 +70,11 @@ async function processJob(job) {
  * server.js when RUN_WORKER_IN_PROCESS=true.
  */
 export async function startWorker() {
+    if (process.env.REMOTE_TEXT_EMBEDDINGS === "true") {
+      // The worker is what answers remote text-embedding jobs; with this set
+      // it would send them to itself and wait forever.
+      throw new Error("REMOTE_TEXT_EMBEDDINGS must not be set for the worker process");
+    }
     await seedCategories();
 
     logger.info("Preloading AI models...");
@@ -103,6 +110,18 @@ export async function startWorker() {
         max: 10,
         duration: 1000,
       },
+    });
+
+    // Answers search-time text embedding requests from the API (see
+    // queues/text-embedding.queue.js). Separate from image processing so a
+    // long image job never delays a user's search.
+    textWorker = new Worker(
+      TEXT_EMBEDDING_QUEUE,
+      (job) => generateTextEmbedding(String(job.data.text ?? "")),
+      { connection: getRedis(), concurrency: 2 }
+    );
+    textWorker.on("failed", (job, err) => {
+      logger.error({ error: err?.message }, "Text embedding job failed");
     });
 
     worker.on("active", (job) => {
@@ -163,7 +182,12 @@ export async function stopWorker() {
     await worker.close();
     worker = null;
   }
+  if (textWorker) {
+    await textWorker.close();
+    textWorker = null;
+  }
   await Promise.allSettled([
+    closeTextEmbeddingQueue(),
     closeImageQueue(),
     closeEmbeddingQueue(),
     closeOcrQueue(),
