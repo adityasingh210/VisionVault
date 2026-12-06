@@ -76,4 +76,32 @@ export const imagesApi = {
   delete: async (id: string) => {
     await api.delete(`/images/${id}`)
   },
+
+  bulkDelete: async (imageIds: string[]): Promise<{ deleted: number }> => {
+    const { data } = await api.delete('/images/bulk', { data: { imageIds } })
+    return data
+  },
+
+  reprocess: async (id: string): Promise<{ imageId: string; processingStatus: string }> => {
+    const { data } = await api.post(`/images/${id}/reprocess`)
+    return data
+  },
+
+  getDuplicates: async (): Promise<DuplicatesResponse> => {
+    const { data } = await api.get('/images/duplicates')
+    return data
+  },
+}
+
+export interface DuplicateGroup {
+  id: string
+  type: 'EXACT' | 'NEAR'
+  createdAt: string
+  images: Image[]
+}
+
+export interface DuplicatesResponse {
+  groups: DuplicateGroup[]
+  totalGroups: number
+  removableCount: number
 }
