@@ -28,6 +28,8 @@ import { loadCategoryEmbeddings } from "../ai/category.service.js";
 import { loadFaceModels } from "../ai/face.service.js";
 
 import logger from "../lib/logger.js";
+import { pathToFileURL } from "url";
+import { terminateOcr } from "../ai/ocr.service.js";
 
 import { processEventJob } from "./processors/event.processor.js";
 import { closeEventQueue } from "./queues/event.queue.js";
@@ -60,10 +62,12 @@ async function processJob(job) {
   }
 }
 
-async function start() {
-  try {
-    await connectDatabase();
-    await connectRedis();
+/**
+ * Loads the models and starts consuming the queue. Expects the database and
+ * Redis to be connected already. Used by the standalone worker below and by
+ * server.js when RUN_WORKER_IN_PROCESS=true.
+ */
+export async function startWorker() {
     await seedCategories();
 
     logger.info("Preloading AI models...");
@@ -79,19 +83,10 @@ async function start() {
     ]);
 
     try {
-      console.log("========== BEFORE FACE MODELS ==========");
-
       await loadFaceModels();
-
-      console.log("========== AFTER FACE MODELS ==========");
 
       logger.info("Face models ready");
     } catch (err) {
-      console.error("========== FACE MODEL ERROR ==========");
-      console.error(err);
-      console.error("MESSAGE:", err?.message);
-      console.error("STACK:", err?.stack);
-
       logger.error("Face models failed to load", {
         error: err?.message,
         stack: err?.stack,
@@ -160,6 +155,42 @@ async function start() {
       concurrency: 1,
       env: env.NODE_ENV,
     });
+    return worker;
+}
+
+export async function stopWorker() {
+  if (worker) {
+    await worker.close();
+    worker = null;
+  }
+  await Promise.allSettled([
+    closeImageQueue(),
+    closeEmbeddingQueue(),
+    closeOcrQueue(),
+    closeFaceQueue(),
+    closeCategoryQueue(),
+    closeEventQueue(),
+    terminateOcr(),
+  ]);
+}
+
+// Optional tiny HTTP endpoint for hosts that require the container to listen
+// on a port (e.g. Hugging Face Spaces, Render web services).
+function startHealthServer(port) {
+  return import("http").then(({ createServer }) =>
+    createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: worker ? "running" : "starting" }));
+    }).listen(port, () => logger.info("Worker health endpoint listening", { port }))
+  );
+}
+
+async function start() {
+  try {
+    if (process.env.WORKER_HEALTH_PORT) await startHealthServer(Number(process.env.WORKER_HEALTH_PORT));
+    await connectDatabase();
+    await connectRedis();
+    await startWorker();
   } catch (err) {
     console.error("========== WORKER START FAILED ==========");
     console.error(err);
@@ -180,18 +211,7 @@ async function shutdown(signal) {
   );
 
   try {
-    if (worker) {
-      await worker.close();
-    }
-
-    await Promise.allSettled([
-      closeImageQueue(),
-      closeEmbeddingQueue(),
-      closeOcrQueue(),
-      closeFaceQueue(),
-      closeCategoryQueue(),
-      closeEventQueue(),
-    ]);
+    await stopWorker();
 
     await disconnectDatabase();
     await disconnectRedis();
@@ -209,41 +229,45 @@ async function shutdown(signal) {
   }
 }
 
-process.on("SIGTERM", () => {
-  shutdown("SIGTERM");
-});
+const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 
-process.on("SIGINT", () => {
-  shutdown("SIGINT");
-});
-
-process.on("uncaughtException", (err) => {
-  console.error("========== UNCAUGHT EXCEPTION ==========");
-  console.error(err);
-  console.error(err?.stack);
-
-  logger.error("Worker uncaught exception", {
-    error: err?.message,
-    stack: err?.stack,
+if (isMain) {
+  process.on("SIGTERM", () => {
+    shutdown("SIGTERM");
   });
 
-  process.exit(1);
-});
-
-process.on("unhandledRejection", (reason) => {
-  console.error("========== UNHANDLED REJECTION ==========");
-  console.error(reason);
-
-  logger.error("Worker unhandled rejection", {
-    reason,
+  process.on("SIGINT", () => {
+    shutdown("SIGINT");
   });
-});
 
-start().catch((err) => {
-  console.error("========== WORKER START FAILED ==========");
-  console.error(err);
-  console.error("MESSAGE:", err?.message);
-  console.error("STACK:", err?.stack);
+  process.on("uncaughtException", (err) => {
+    console.error("========== UNCAUGHT EXCEPTION ==========");
+    console.error(err);
+    console.error(err?.stack);
 
-  process.exit(1);
-});
+    logger.error("Worker uncaught exception", {
+      error: err?.message,
+      stack: err?.stack,
+    });
+
+    process.exit(1);
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    console.error("========== UNHANDLED REJECTION ==========");
+    console.error(reason);
+
+    logger.error("Worker unhandled rejection", {
+      reason,
+    });
+  });
+
+  start().catch((err) => {
+    console.error("========== WORKER START FAILED ==========");
+    console.error(err);
+    console.error("MESSAGE:", err?.message);
+    console.error("STACK:", err?.stack);
+
+    process.exit(1);
+  });
+}
