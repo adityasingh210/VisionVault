@@ -36,6 +36,7 @@ const payloadIndexes = {
   [COLLECTIONS.FACE_EMBEDDINGS]: [
     { field: "user_id", schema: "keyword" },
     { field: "cluster_id", schema: "keyword" },
+    { field: "image_id", schema: "keyword" },
   ],
 };
 

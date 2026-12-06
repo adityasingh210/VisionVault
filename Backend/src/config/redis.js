@@ -4,14 +4,26 @@ import logger from "../lib/logger.js";
 
 let redis;
 
+/**
+ * Builds a new ioredis client from REDIS_URL, or from the separate
+ * REDIS_HOST/PORT/USERNAME/PASSWORD fields. maxRetriesPerRequest must be
+ * null for BullMQ.
+ */
+export function createRedisConnection(extra = {}) {
+  const base = { maxRetriesPerRequest: null, ...extra };
+  if (env.REDIS_URL) return new Redis(env.REDIS_URL, base);
+  return new Redis({
+    host: env.REDIS_HOST,
+    port: env.REDIS_PORT ?? 6379,
+    username: env.REDIS_USERNAME,
+    password: env.REDIS_PASSWORD,
+    ...(env.REDIS_TLS === "true" ? { tls: {} } : {}),
+    ...base,
+  });
+}
+
 function createRedisClient() {
-  const client = new Redis({
-  host: env.REDIS_HOST,
-  port: env.REDIS_PORT,
-  username: env.REDIS_USERNAME,
-  password: env.REDIS_PASSWORD,
-  maxRetriesPerRequest: null,
-});
+  const client = createRedisConnection();
 
   client.on("connect", () => {
     logger.info("Redis connected");
@@ -21,9 +33,9 @@ function createRedisClient() {
     logger.debug("Redis ready");
   });
   
-client.on("error", (err) => {
-  console.error("REDIS ACTUAL ERROR:", err);
-});
+  client.on("error", (err) => {
+    logger.error({ error: err.message }, "Redis error");
+  });
 
   client.on("close", () => {
     logger.warn("Redis connection closed");
@@ -45,7 +57,7 @@ export async function connectRedis() {
     await redis.ping();
     logger.info("Redis connection verified");
   } catch (error) {
-    console.error("REDIS CONNECTION FAILED:", error);
+    logger.error({ error: error.message }, "Redis connection failed");
     throw error;
   }
 }
