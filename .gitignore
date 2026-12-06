@@ -29,3 +29,7 @@ coverage/
 Backend/.face-models/
 Backend/.model-cache/
 .cache/
+!.env.example
+
+# Local uploads (used when Cloudinary is not configured)
+Backend/uploads/

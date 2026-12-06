@@ -20,9 +20,9 @@
 
 ## 📖 Overview
 
-VisionVault is a self-hosted, AI-powered photo management platform that connects to **Google Photos** and **local storage** to bring intelligence to your entire photo library. It automatically detects duplicates, categorizes photos, recognizes faces, extracts text from documents, and lets you search your library using plain English.
+VisionVault is a self-hosted, AI-powered photo management platform that brings intelligence to your photo library. It automatically detects duplicates, categorizes photos, recognizes faces, extracts text from documents, and lets you search your library using plain English.
 
-Images are stored in Cloudinary, and heavy AI processing runs in asynchronous background queues, so uploads and search stay responsive. Includes vector search and a modern React frontend.
+Images are stored in Cloudinary (or on local disk for development), and heavy AI processing runs in asynchronous background queues, so uploads and search stay responsive. Includes vector search and a modern React frontend.
 
 ---
 
@@ -30,16 +30,17 @@ Images are stored in Cloudinary, and heavy AI processing runs in asynchronous ba
 
 | Feature | Description |
 |---|---|
-| 📸 **Google Photos Sync** | Connect your Google Photos account and sync your entire library |
 | 🗂️ **Smart Categorization** | AI automatically sorts photos into People, Travel, Food, Documents, Pets, Nature, and more |
 | 🔍 **NLP Search** | Search using natural language — *"photos from Goa trip 2023"* or *"receipts from last month"* |
-| 👤 **Face Recognition** | Automatically groups photos by individual faces across your library |
+| 👤 **Face Recognition** | Automatically groups photos by individual faces; name a person and search *"photos with Priya"* |
 | 📄 **Document Detection** | Identifies Aadhaar, PAN, invoices, prescriptions, certificates, and more |
-| 🔁 **Duplicate Detection** | Finds exact and near-duplicate images using perceptual hashing |
+| 🔁 **Duplicate Detection** | Finds exact and near-duplicate images using perceptual hashing, with a Duplicates page to keep one and delete the rest |
 | 📅 **Event Grouping** | Clusters photos into life events based on time, location, and visual similarity |
 | 🧠 **OCR** | Extracts text from images for full-text search inside photos |
 | 🗺️ **Travel Memories** | Visualizes your travel history with location-based event grouping |
-| ⚡ **Async processing** | Redis (BullMQ) queues and background workers handle AI processing off the request path |
+| 📅 **Photo dates & GPS** | Reads EXIF capture time and location on upload (used by events, memories and date search) |
+| ⚡ **Async processing** | Redis (BullMQ) queues and background workers handle AI processing off the request path; failed photos can be re-processed from the gallery |
+| 📸 **Google Photos Sync** | Planned, not built yet |
 
 ---
 
@@ -104,129 +105,79 @@ Images are stored in Cloudinary, and heavy AI processing runs in asynchronous ba
 
 ### Prerequisites
 
-- Node.js 18+
-- Docker & Docker Compose
-- A [Cloudinary](https://cloudinary.com) account (free tier works)
-- A [Google Cloud](https://console.cloud.google.com) project with Photos API enabled (optional)
+- Node.js 20+
+- PostgreSQL, Redis and Qdrant (`Backend/docker-compose.yml` starts all three)
+- A [Cloudinary](https://cloudinary.com) account for production (optional locally: without it, uploads are saved to `Backend/uploads/`)
 
 ### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/adityasingh210/VisionVault.git
-cd visionvault
+cd VisionVault
 ```
 
 ### 2. Environment Setup
 
-**Backend** — create `Backend/.env`:
-
-```env
-# Database
-DATABASE_URL="postgresql://postgres:password@localhost:5432/visionvault"
-
-# Auth
-JWT_SECRET="your-super-secret-jwt-key"
-JWT_REFRESH_SECRET="your-refresh-secret"
-
-# Redis
-REDIS_URL="redis://localhost:6379"
-
-# Cloudinary
-CLOUDINARY_CLOUD_NAME="your_cloud_name"
-CLOUDINARY_API_KEY="your_api_key"
-CLOUDINARY_API_SECRET="your_api_secret"
-
-# Qdrant
-QDRANT_URL="http://localhost:6333"
-
-# Google OAuth (optional)
-GOOGLE_CLIENT_ID="your_google_client_id"
-GOOGLE_CLIENT_SECRET="your_google_client_secret"
-GOOGLE_REDIRECT_URI="http://localhost:3000/api/auth/google/callback"
-
-# App
-PORT=3000
-NODE_ENV=development
-MODEL_CACHE_DIR="./.model-cache"
+```bash
+cp Backend/.env.example Backend/.env      # then fill in the secrets
+cp Frontend/.env.example Frontend/.env    # optional for local dev
 ```
 
-**Frontend** — create `Frontend/.env`:
+`Backend/.env.example` lists every variable with a comment. For local dev you only need `DATABASE_URL`, `REDIS_URL`, `QDRANT_URL`, `FRONTEND_URL` and the three 32+ character secrets (`JWT_SECRET`, `JWT_REFRESH_SECRET`, `COOKIE_SECRET`).
 
-```env
-VITE_API_URL=http://localhost:3000/api
-```
-
-### 3. Start with Docker (Recommended)
+### 3. Run locally
 
 ```bash
-# Start all services (PostgreSQL, Redis, Qdrant)
-docker-compose up -d
+# PostgreSQL, Redis, Qdrant
+cd Backend && docker compose up -d
 
-# Install dependencies
-cd Backend && npm install
-cd ../Frontend && npm install
+# Backend
+npm install                 # also runs prisma generate
+npx prisma migrate deploy
+npm run dev                 # API on http://localhost:3000
+npm run worker:dev          # AI worker (new terminal): downloads CLIP on first run
 
-# Run database migrations
-cd ../Backend && npx prisma migrate deploy
-
-# Start backend
-npm run dev
-
-# Start frontend (new terminal)
-cd ../Frontend && npm run dev
+# Frontend (new terminal)
+cd ../Frontend
+npm install
+npm run dev                 # http://localhost:5173, proxies /api to :3000
 ```
 
 Open [http://localhost:5173](http://localhost:5173)
-
-### 4. Manual Setup (Without Docker)
-
-Make sure PostgreSQL, Redis, and Qdrant are running locally, then:
-
-```bash
-# Backend
-cd Backend
-npm install
-npx prisma migrate deploy
-npx prisma db seed
-npm run dev
-
-# Frontend
-cd Frontend
-npm install
-npm run dev
-```
 
 ---
 
 ## 🐳 Deployment
 
-### Docker Compose (Full Stack)
+The app has three parts:
 
-```bash
-docker-compose up --build
-```
+| Part | Where | Notes |
+|---|---|---|
+| Frontend | Vercel (`Frontend/`, `vercel.json` included) | Set `VITE_API_URL=https://<api>.onrender.com/api` |
+| API | Render web service (`render.yaml` included) | ~370 MB RAM in production after the CLIP text model loads, fits the free plan |
+| AI worker | Any host with ~1.5 GB RAM (`Backend/Dockerfile`) | CLIP + OCR + face models use ~1.2 GB, more than Render's free/starter plans. Options: a Hugging Face Docker Space, a paid Render instance, or your own machine (`npm run worker`) |
 
-The `docker-compose.yml` spins up:
-- `visionvault-backend` on port 3000
-- `visionvault-frontend` on port 5173
-- `postgres` on port 5432
-- `redis` on port 6379
-- `qdrant` on port 6333
+Managed services: Postgres (Neon / Render / Supabase, add `?sslmode=require`), Redis (`REDIS_URL`; BullMQ polls often, so prefer a plan without a low daily command cap), Qdrant Cloud, Cloudinary.
+
+Set `FRONTEND_URL` on the API to the Vercel URL (comma-separate several). In production the refresh-token cookie is `SameSite=None; Secure` so it works across the Vercel and Render domains.
+
+If one machine has enough RAM, `RUN_WORKER_IN_PROCESS=true` runs the worker inside the API process.
 
 ### Environment Variables for Production
 
 | Variable | Description | Required |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection string | ✅ |
-| `JWT_SECRET` | JWT signing secret (min 32 chars) | ✅ |
-| `JWT_REFRESH_SECRET` | Refresh token secret | ✅ |
-| `REDIS_URL` | Redis connection URL | ✅ |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name | ✅ |
-| `CLOUDINARY_API_KEY` | Cloudinary API key | ✅ |
-| `CLOUDINARY_API_SECRET` | Cloudinary API secret | ✅ |
-| `QDRANT_URL` | Qdrant vector DB URL | ✅ |
-| `GOOGLE_CLIENT_ID` | Google OAuth client ID | ⬜ Optional |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth secret | ⬜ Optional |
+| `REDIS_URL` | Redis URL (or `REDIS_HOST`/`PORT`/`USERNAME`/`PASSWORD`) | ✅ |
+| `QDRANT_URL` / `QDRANT_API_KEY` | Qdrant vector DB | ✅ |
+| `JWT_SECRET`, `JWT_REFRESH_SECRET`, `COOKIE_SECRET` | 32+ characters each | ✅ |
+| `FRONTEND_URL` | Allowed frontend origin(s) | ✅ |
+| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | Image storage | ✅ in production |
+| `RUN_WORKER_IN_PROCESS` | Run the AI worker inside the API | ⬜ Optional |
+
+The worker needs the same `DATABASE_URL`, `REDIS_URL`, `QDRANT_*` and `CLOUDINARY_*` values.
+
+After upgrading an existing deployment, run `npm run recategorize` once: before the category fix every photo was tagged "other".
 
 ---
 
@@ -240,6 +191,7 @@ POST   /api/auth/login          # Login, get JWT
 POST   /api/auth/refresh        # Refresh access token
 POST   /api/auth/logout         # Logout
 GET    /api/auth/me             # Get current user
+PATCH  /api/auth/me             # Update display name
 ```
 
 ### Images
@@ -249,7 +201,12 @@ GET    /api/images              # List all images (paginated)
 POST   /api/images/upload       # Upload single image
 POST   /api/images/upload/batch # Upload multiple images
 GET    /api/images/:id          # Get image by ID
+GET    /api/images/:id/status   # AI processing status per job
+POST   /api/images/:id/reprocess # Re-run the AI pipeline for one image
+GET    /api/images/duplicates   # Exact / near-duplicate groups
+GET    /api/images/search/ocr?q= # Full-text search inside photos
 DELETE /api/images/:id          # Delete image
+DELETE /api/images/bulk         # Delete up to 100 images
 ```
 
 ### Search
@@ -271,7 +228,7 @@ GET    /api/categories                  # List all categories with counts
 GET    /api/categories/:slug/images     # Images in a category
 ```
 
-**Available category slugs:** `people`, `documents`, `food`, `travel`, `pets`, `nature`, `screenshots`, `vehicles`, `buildings`, `other`
+**Available category slugs:** `people`, `selfie`, `documents`, `food`, `travel`, `dogs`, `cats`, `birds`, `pets`, `nature`, `screenshots`, `vehicles`, `buildings`, `other`
 
 ### Faces
 
@@ -306,15 +263,15 @@ GET    /api/memories/travel             # Travel summary
 ## 🧠 How the AI Works
 
 ### Image Categorization
-Uses **CLIP (clip-vit-base-patch32)** to generate image embeddings and compare them against category text embeddings. Softmax scoring assigns the best-fit category.
+Uses **CLIP (clip-vit-base-patch32)** to generate image embeddings and compare them against category text embeddings. Softmax scoring (temperature 0.01, CLIP's own logit scale) assigns up to two categories.
 
 ### NLP Search (Hybrid)
-Combines 5 signals with weighted scoring:
+Combines these signals with weighted scoring (a date-only query such as *"june 2023"* lists photos taken in that range):
 | Signal | Weight | How |
 |---|---|---|
 | Semantic | 40% | CLIP text→image vector similarity via Qdrant |
 | OCR Text | 30% | Full-text match on extracted text |
-| Category | 15% | Keyword-based category filtering |
+| Category | 15% | Query classified into a category with CLIP |
 | Events | 10% | Event title keyword matching |
 | Faces | 5% | Named face cluster matching |
 
@@ -327,8 +284,8 @@ Combines 5 signals with weighted scoring:
 ### Face Recognition
 - Detects faces using **face-api.js**
 - Generates 128-dimension face descriptors
-- Clusters faces using distance-based grouping
-- Assigns cover image per cluster for display
+- Clusters faces by Euclidean distance between descriptors (≤ 0.5 = same person, configurable with `FACE_MATCH_MAX_DISTANCE`)
+- People page shows a face crop for each person; you can name them
 
 ### OCR
 - Uses **Tesseract.js** with English + Hindi trained models
