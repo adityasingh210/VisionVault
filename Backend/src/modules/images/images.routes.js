@@ -33,6 +33,7 @@ router.get(
   validateQuery(ocrSearchSchema),
   imagesController.searchByOcr
 );
+router.get("/duplicates", imagesController.listDuplicates);
 router.delete(
   "/bulk",
   validate(bulkDeleteSchema),
@@ -54,6 +55,13 @@ router.get(
   "/:id/status",
   validateParams(getImageStatusSchema),
   imagesController.getImageProcessingStatus
+);
+
+router.post(
+  "/:id/reprocess",
+  uploadRateLimiter,
+  validateParams(getImageByIdSchema),
+  imagesController.reprocessImage
 );
 
 router.delete(
