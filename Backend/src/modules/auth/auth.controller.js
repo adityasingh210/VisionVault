@@ -5,12 +5,22 @@ import { env } from "../../config/env.js";
 
 const REFRESH_COOKIE_NAME = "refresh_token";
 
-const refreshCookieOptions = {
+// In production the frontend (Vercel) and API (Render) live on different
+// sites. A SameSite=Strict cookie is never sent on those cross-site XHRs, so
+// /auth/refresh always saw "No refresh token" and users were logged out every
+// time the 15-minute access token expired. Cross-site needs SameSite=None +
+// Secure; local dev (same site, plain http) keeps Lax.
+const isProd = env.NODE_ENV === "production";
+const baseCookieOptions = {
   httpOnly: true,
-  secure: env.NODE_ENV === "production",
-  sameSite: "strict",
-  maxAge: getRefreshTokenTtlSeconds() * 1000,
+  secure: isProd,
+  sameSite: isProd ? "none" : "lax",
   path: "/api/auth",
+};
+
+const refreshCookieOptions = {
+  ...baseCookieOptions,
+  maxAge: getRefreshTokenTtlSeconds() * 1000,
 };
 
 function setRefreshCookie(res, token) {
@@ -18,12 +28,7 @@ function setRefreshCookie(res, token) {
 }
 
 function clearRefreshCookie(res) {
-  res.clearCookie(REFRESH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/api/auth",
-  });
+  res.clearCookie(REFRESH_COOKIE_NAME, baseCookieOptions);
 }
 
 export async function register(req, res) {
@@ -132,4 +137,9 @@ if (!authHeader?.startsWith("Bearer ")) {
 
 export async function me(req, res) {
   res.json({ user: req.user });
+}
+
+export async function updateMe(req, res) {
+  const user = await authService.updateProfile(req.user.id, req.body);
+  res.json({ user });
 }

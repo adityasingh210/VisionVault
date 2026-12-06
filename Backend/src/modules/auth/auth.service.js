@@ -207,3 +207,11 @@ export async function logoutAll(userId, accessToken, accessTokenExp) {
   const ttl = Math.max(1, accessTokenExp - Math.floor(Date.now() / 1000));
   await redis.set(`blocklist:${accessToken}`, "1", "EX", ttl);
 }
+
+export async function updateProfile(userId, { name }) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { name },
+    select: { id: true, email: true, name: true, avatarUrl: true, createdAt: true },
+  });
+}
