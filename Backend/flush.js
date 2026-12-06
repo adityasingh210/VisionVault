@@ -1,5 +1,6 @@
 
-import Redis from "ioredis";
+import "dotenv/config";
+import { createRedisConnection } from "./src/config/redis.js";
 import { env } from "./src/config/env.js";
 
 async function flush() {
@@ -13,12 +14,12 @@ async function flush() {
 
   if (process.argv[2] !== "--force") {
     console.error(
-      'This will FLUSHALL the Redis instance at REDIS_URL. Re-run as "node flush.js --force" to confirm.'
+      'This will FLUSHALL the Redis instance configured in .env. Re-run as "node flush.js --force" to confirm.'
     );
     process.exit(1);
   }
 
-  const client = new Redis(env.REDIS_URL);
+  const client = createRedisConnection();
   try {
     await client.flushall();
     console.log("Redis flushed successfully.");

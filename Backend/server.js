@@ -8,13 +8,23 @@ import { initializeQdrant } from "./src/config/qdrant.js";
 import logger from "./src/lib/logger.js";
 
 let server;
+let inProcessWorker = null;
 
 async function start() {
   await connectDatabase();
   await connectRedis();
-await verifyCloudinaryConnection();
-await initializeQdrant();
+  await verifyCloudinaryConnection();
+  await initializeQdrant();
 
+  if (env.RUN_WORKER_IN_PROCESS === "true") {
+    // Loaded lazily so the API alone doesn't pull in the ML libraries.
+    inProcessWorker = await import("./src/workers/worker.js");
+    // Don't block the HTTP port on model loading (hosts kill services that
+    // don't bind their port quickly).
+    inProcessWorker.startWorker().catch((err) => {
+      logger.error("In-process worker failed to start", { error: err.message, stack: err.stack });
+    });
+  }
 
   server = app.listen(env.PORT, () => {
     logger.info(`Server started`, {
@@ -29,6 +39,7 @@ async function shutdown(signal) {
 
   server?.close(async () => {
     try {
+      await inProcessWorker?.stopWorker();
       await disconnectDatabase();
       await disconnectRedis();
       logger.info("Graceful shutdown complete");
@@ -61,7 +72,5 @@ process.on("unhandledRejection", (reason) => {
 
 start().catch((err) => {
   logger.error("Failed to start server", { error: err.message, stack: err.stack });
-  console.error("ACTUAL STARTUP ERROR:");
-  console.error(err);
   process.exit(1);
 });
