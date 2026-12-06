@@ -133,6 +133,33 @@ export function useDeleteImage() {
   })
 }
 
+export function useBulkDeleteImages() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: imagesApi.bulkDelete,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['images'] })
+    },
+  })
+}
+
+export function useReprocessImage() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: imagesApi.reprocess,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['images'] })
+    },
+  })
+}
+
+export function useDuplicates() {
+  return useQuery({
+    queryKey: ['images', 'duplicates'],
+    queryFn: imagesApi.getDuplicates,
+  })
+}
+
 export function useSearch(q: string) {
   return useQuery({
     queryKey: queryKeys.search.results(q),
@@ -156,6 +183,18 @@ export function useFaceCluster(id: string) {
     queryKey: queryKeys.faces.cluster(id),
     queryFn: () => facesApi.getCluster(id),
     enabled: !!id,
+  })
+}
+
+export function useRenameFaceCluster() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, label }: { id: string; label: string | null }) => facesApi.rename(id, label),
+    onSuccess: (_data, { id }) => {
+      qc.invalidateQueries({ queryKey: queryKeys.faces.clusters })
+      qc.invalidateQueries({ queryKey: queryKeys.faces.cluster(id) })
+      qc.invalidateQueries({ queryKey: ['memories'] })
+    },
   })
 }
 
