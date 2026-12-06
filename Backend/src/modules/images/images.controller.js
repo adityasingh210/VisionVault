@@ -79,3 +79,13 @@ export async function searchByOcr(req, res) {
   const result = await imagesService.searchImagesByOcr(req.user.id, req.query);
   return res.json(result);
 }
+
+export async function listDuplicates(req, res) {
+  const result = await imagesService.getDuplicateGroups(req.user.id);
+  return res.json(result);
+}
+
+export async function reprocessImage(req, res) {
+  const result = await imagesService.reprocessImage(req.params.id, req.user.id);
+  return res.status(202).json(result);
+}

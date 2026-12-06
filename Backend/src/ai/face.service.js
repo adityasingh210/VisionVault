@@ -4,11 +4,26 @@ import * as tf from "@tensorflow/tfjs";
 import * as wasm from "@tensorflow/tfjs-backend-wasm";
 import * as faceapi from "@vladmandic/face-api/dist/face-api.node-wasm.js";
 import logger from "../lib/logger.js";
+import fs from "fs";
+import { createRequire } from "module";
 import { Jimp } from "jimp";
+import { fetchImageBuffer } from "../lib/imageFetch.js";
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MODELS_DIR = path.resolve(__dirname, "../../.face-models");
+// .face-models/ is git-ignored, so a fresh clone had no weights and every
+// FACE job failed. The npm package ships the same weights in model/, so use
+// those unless a custom .face-models/ folder (or FACE_MODELS_DIR) exists.
+const require = createRequire(import.meta.url);
+function resolveModelsDir() {
+  const candidates = [
+    process.env.FACE_MODELS_DIR,
+    path.resolve(__dirname, "../../.face-models"),
+    path.join(path.dirname(require.resolve("@vladmandic/face-api/package.json")), "model"),
+  ].filter(Boolean);
+  return candidates.find((dir) => fs.existsSync(path.join(dir, "ssd_mobilenetv1_model-weights_manifest.json"))) ?? candidates.at(-1);
+}
+const MODELS_DIR = resolveModelsDir();
 let modelsLoaded = false;
 let modelsLoading = null;
 
@@ -32,20 +47,15 @@ export async function loadFaceModels() {
     modelsLoaded = true;
     modelsLoading = null;
     logger.info("Face-api models loaded", { durationMs: Date.now() - start });
-  })();
+  })().catch((err) => {
+    modelsLoading = null;
+    throw err;
+  });
 
   return modelsLoading;
 }
-  function toJpegUrl(url) {
-  return url.replace("/upload/", "/upload/f_jpg,q_auto/");
-}
-
 async function fetchImageAsTensor(imageUrl) {
-   const response = await fetch(toJpegUrl(imageUrl)); 
-  if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
-
-  const arrayBuffer = await response.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+  const buffer = await fetchImageBuffer(imageUrl);
 
   const image = await Jimp.read(buffer);
   const { width, height } = image.bitmap;

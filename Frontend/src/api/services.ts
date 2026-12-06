@@ -42,6 +42,11 @@ export const facesApi = {
     }>(`/faces/clusters/${id}`)
     return { id: data.id, label: data.label, images: data.faces.map((f) => f.image) }
   },
+
+  rename: async (id: string, label: string | null): Promise<{ id: string; label: string | null }> => {
+    const { data } = await api.patch(`/faces/clusters/${id}`, { label })
+    return data
+  },
 }
 
 export const categoriesApi = {
@@ -80,6 +85,30 @@ function toArray<T>(value: T[] | T | null | undefined): T[] {
   return Array.isArray(value) ? value : [value]
 }
 
+interface RawMemoryPerson {
+  clusterId?: string
+  id?: string
+  label?: string | null
+  name?: string
+  imageCount?: number
+  coverImage?: Image | null
+}
+
+interface RawMemoryEvent {
+  eventId?: string
+  id?: string
+  title: string
+  imageCount?: number
+}
+
+interface RawMemoryMonthly {
+  key?: string
+  month: number | string
+  imageCount?: number
+  previewImages?: Image[]
+  images?: Image[]
+}
+
 export const memoriesApi = {
   // Single dashboard-style stats object, not an array — see MemoriesOverview.
   getHighlights: async (): Promise<MemoriesOverview> => {
@@ -87,14 +116,26 @@ export const memoriesApi = {
     return data.data
   },
 
+  // The backend returns { clusterId, label, imageCount, coverImage }; the
+  // page read person.id / person.name, so every card was "Unknown" and React
+  // keys were all undefined.
   getPeople: async (): Promise<MemoryPerson[]> => {
-    const { data } = await api.get<{ data: MemoryPerson[] | MemoryPerson }>('/memories/people')
-    return toArray(data.data)
+    const { data } = await api.get<{ data: RawMemoryPerson[] | RawMemoryPerson }>('/memories/people')
+    return toArray(data.data).map((p) => ({
+      id: p.clusterId ?? p.id ?? '',
+      name: p.label ?? p.name ?? undefined,
+      imageCount: p.imageCount,
+      coverImage: p.coverImage ?? null,
+    }))
   },
 
   getEvents: async (): Promise<MemoryEvent[]> => {
-    const { data } = await api.get<{ data: MemoryEvent[] | MemoryEvent }>('/memories/events')
-    return toArray(data.data)
+    const { data } = await api.get<{ data: RawMemoryEvent[] | RawMemoryEvent }>('/memories/events')
+    return toArray(data.data).map((e) => ({
+      id: e.eventId ?? e.id ?? '',
+      title: e.title,
+      imageCount: e.imageCount,
+    }))
   },
 
   // Grouped by document type, not a flat array — see DocumentsOverview.
@@ -103,13 +144,22 @@ export const memoriesApi = {
     return data.data
   },
 
+  // Backend shape: { year, month (number), key "YYYY-MM", imageCount,
+  // previewImages }. The page expected { month: string, images } and crashed
+  // the whole Memories page on m.images[0].
   getMonthly: async (): Promise<MemoryMonthly[]> => {
-    const { data } = await api.get<{ data: MemoryMonthly[] | MemoryMonthly }>('/memories/monthly')
-    return toArray(data.data)
+    const { data } = await api.get<{ data: RawMemoryMonthly[] | RawMemoryMonthly }>('/memories/monthly')
+    return toArray(data.data).map((m) => ({
+      month: m.key ? `${m.key}-01` : String(m.month),
+      images: m.previewImages ?? m.images ?? [],
+      imageCount: m.imageCount ?? (m.previewImages ?? m.images ?? []).length,
+    }))
   },
 
+  // Backend returns { tripCount, totalImages, visitedPlaces, trips } (an
+  // object, not a list), so the Travel section was always empty.
   getTravel: async (): Promise<MemoryTravel[]> => {
-    const { data } = await api.get<{ data: MemoryTravel[] | MemoryTravel }>('/memories/travel')
-    return toArray(data.data)
+    const { data } = await api.get<{ data: { trips?: { title: string; imageCount?: number }[] } }>('/memories/travel')
+    return (data.data?.trips ?? []).map((t) => ({ location: t.title, imageCount: t.imageCount }))
   },
 }

@@ -34,6 +34,11 @@ export interface Image {
   originalName?: string
   cloudinaryUrl?: string
   url?: string
+  width?: number | null
+  height?: number | null
+  fileSize?: string | number | null
+  takenAt?: string | null
+  processingStatus?: 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
   createdAt?: string
   updatedAt?: string
 }
@@ -62,9 +67,10 @@ export interface FaceCluster {
   representativeImage?: {
     id: string
     cloudinaryUrl: string
-    width?: number
-    height?: number
+    width?: number | null
+    height?: number | null
   } | null
+  representativeFace?: { x: number; y: number; w: number; h: number } | null
   createdAt?: string
 }
 
@@ -140,6 +146,7 @@ export interface MemoryPerson {
   id: string
   name?: string
   imageCount?: number
+  coverImage?: Image | null
 }
 
 export interface MemoryEvent {
@@ -175,6 +182,7 @@ export interface DocumentsOverview {
 export interface MemoryMonthly {
   month: string
   images: Image[]
+  imageCount?: number
 }
 
 export interface MemoryTravel {

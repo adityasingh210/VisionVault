@@ -25,14 +25,14 @@ export function getEmbeddingQueue() {
 
   return embeddingQueue;
 }
-export async function enqueueEmbeddingJob(imageId) {
+export async function enqueueEmbeddingJob(imageId, runId = "0") {
   const queue = getEmbeddingQueue();
 
   const job = await queue.add(
     "embedding",
-    { imageId },
+    { imageId, runId },
     {
-      jobId: `embedding_${imageId}`,
+      jobId: `embedding_${imageId}_${runId}`,
     }
   );
 

@@ -15,11 +15,12 @@ import {
   SlidersHorizontal,
   AlertCircle,
   Loader2,
+  RotateCw,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useInfiniteImages, useDeleteImage } from '@/hooks/useApi'
+import { useInfiniteImages, useDeleteImage, useBulkDeleteImages, useReprocessImage } from '@/hooks/useApi'
 import { cn } from '@/lib/utils'
 import { getApiErrorMessage } from '@/api/client'
 import type { GetImagesParams } from '@/api/images'
@@ -44,7 +45,10 @@ interface LightboxProps {
 
 function Lightbox({ images, index, onClose, onNavigate, onDelete, deleting }: LightboxProps) {
   const img = images[index]
-  const url = getThumbnailUrl(img.cloudinaryUrl || img.url)
+  // The lightbox used the 300x300 thumbnail, so "full view" (and Download)
+  // showed a blurry square crop instead of the actual photo.
+  const url = img?.cloudinaryUrl || img?.url || ''
+  const reprocess = useReprocessImage()
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -77,6 +81,15 @@ function Lightbox({ images, index, onClose, onNavigate, onDelete, deleting }: Li
             <Download size={16} />
           </a>
         )}
+        <button
+          onClick={(e) => { e.stopPropagation(); reprocess.mutate(img.id) }}
+          disabled={reprocess.isPending || reprocess.isSuccess}
+          title={reprocess.isSuccess ? 'AI processing queued' : 'Re-run AI processing (tags, faces, text)'}
+          aria-label="Re-run AI processing"
+          className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors disabled:opacity-50"
+        >
+          {reprocess.isPending ? <Loader2 size={16} className="animate-spin" /> : <RotateCw size={16} />}
+        </button>
         <button
           onClick={(e) => { e.stopPropagation(); onDelete(img.id) }}
           disabled={deleting}
@@ -123,6 +136,9 @@ function Lightbox({ images, index, onClose, onNavigate, onDelete, deleting }: Li
         {(img.originalName || img.filename) && (
           <p className="text-center text-sm text-white/60 mt-3">
             {img.originalName || img.filename}
+            {img.processingStatus === 'FAILED' && ' · AI processing failed, press ↻ to retry'}
+            {(img.processingStatus === 'PENDING' || img.processingStatus === 'PROCESSING') && ' · AI processing…'}
+            {reprocess.isSuccess && ' · re-processing queued'}
           </p>
         )}
       </div>
@@ -181,6 +197,21 @@ function PhotoCard({ image, selected, selectionMode, onSelect, onOpen }: PhotoCa
         )}
       </div>
 
+      {/* AI processing status */}
+      {image.processingStatus && image.processingStatus !== 'COMPLETED' && (
+        <div
+          className={cn(
+            'absolute top-2 right-2 z-10 rounded-full px-2 py-0.5 text-[10px] font-medium',
+            image.processingStatus === 'FAILED'
+              ? 'bg-destructive/90 text-white'
+              : 'bg-black/60 text-white/90'
+          )}
+          title={image.processingStatus === 'FAILED' ? 'AI processing failed. Open the photo and press retry.' : 'AI processing in progress'}
+        >
+          {image.processingStatus === 'FAILED' ? 'Failed' : 'Processing'}
+        </div>
+      )}
+
       {/* Hover zoom icon */}
       {!selectionMode && (
         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/20 z-10">
@@ -223,7 +254,8 @@ export default function GalleryPage() {
     useInfiniteImages({ sort: sort.sort, order: sort.order })
 
   const deleteImage = useDeleteImage()
- const allImages = data?.pages.flatMap((p) => p.images) ?? []
+  const bulkDelete = useBulkDeleteImages()
+  const allImages = data?.pages.flatMap((p) => p.images) ?? []
 
   useEffect(() => {
     if (!loaderRef.current || !hasNextPage) return
@@ -266,28 +298,24 @@ export default function GalleryPage() {
     setDeleteError(null)
     setIsBulkDeleting(true)
 
-    // Delete concurrently and track each outcome individually, so one
-    // failure doesn't silently abort the rest of the batch (a plain
-    // sequential for-await loop would throw on the first error and leave
-    // every photo after it un-deleted with no feedback to the user).
-    const results = await Promise.allSettled(ids.map((id) => deleteImage.mutateAsync(id)))
-
-    const failedIds = ids.filter((_, i) => results[i].status === 'rejected')
-    const firstFailure = results.find((r) => r.status === 'rejected') as
-      | PromiseRejectedResult
-      | undefined
-
-    setSelected(new Set(failedIds))
+    // One request to the bulk endpoint instead of N single deletes (the
+    // backend already had DELETE /images/bulk; it accepts up to 100 ids).
+    let failed: string | null = null
+    for (let i = 0; i < ids.length; i += 100) {
+      try {
+        await bulkDelete.mutateAsync(ids.slice(i, i + 100))
+      } catch (err) {
+        failed = getApiErrorMessage(err)
+        setSelected(new Set(ids.slice(i)))
+        break
+      }
+    }
     setIsBulkDeleting(false)
 
-    if (failedIds.length > 0) {
-      const reason = firstFailure ? getApiErrorMessage(firstFailure.reason) : 'Something went wrong'
-      setDeleteError(
-        failedIds.length === ids.length
-          ? reason
-          : `${failedIds.length} of ${ids.length} photos couldn't be deleted: ${reason}`
-      )
+    if (failed) {
+      setDeleteError(failed)
     } else {
+      setSelected(new Set())
       setSelectionMode(false)
     }
   }

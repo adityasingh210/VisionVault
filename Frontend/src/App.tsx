@@ -13,6 +13,7 @@ import CategoriesPage from './pages/CategoriesPage'
 import EventsPage from './pages/EventsPage'
 import MemoriesPage from './pages/MemoriesPage'
 import SettingsPage from './pages/SettingsPage'
+import DuplicatesPage from './pages/DuplicatesPage'
 
 
 function NotFoundPage() {
@@ -42,6 +43,7 @@ export default function App() {
   <Route path="/categories" element={<CategoriesPage />} />
   <Route path="/events" element={<EventsPage />} />
   <Route path="/memories" element={<MemoriesPage />} />
+  <Route path="/duplicates" element={<DuplicatesPage />} />
   <Route path="/settings" element={<SettingsPage />} />
 </Route>
 

@@ -178,12 +178,13 @@ export async function getMostPhotographedPeople(userId, options = {}) {
         select: {
           imageId: true,
           image: {
-            select: { takenAt: true },
+            select: { takenAt: true, id: true, cloudinaryUrl: true, width: true, height: true },
           },
         },
         where: {
           image: { userId, ...COMPLETED_IMAGE },
         },
+        orderBy: { createdAt: "asc" },
       },
     },
     orderBy: {
@@ -224,9 +225,18 @@ export async function getMostPhotographedPeople(userId, options = {}) {
       imageCount,
       firstSeen,
       lastSeen,
-      coverImage: cluster.coverFaceId
-        ? (faceImageMap[cluster.coverFaceId] ?? null)
-        : null,
+      // coverFaceId is never set anywhere, so every person had no cover;
+      // fall back to the first photo they appear in.
+      coverImage:
+        (cluster.coverFaceId && faceImageMap[cluster.coverFaceId]) ||
+        (cluster.faces[0]?.image
+          ? {
+              id: cluster.faces[0].image.id,
+              cloudinaryUrl: cluster.faces[0].image.cloudinaryUrl,
+              width: cluster.faces[0].image.width,
+              height: cluster.faces[0].image.height,
+            }
+          : null),
     };
   });
   result.sort((a, b) => b.imageCount - a.imageCount);

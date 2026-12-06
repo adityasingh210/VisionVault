@@ -23,6 +23,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useAuthStore } from '@/store/authStore'
 import { useMe, useLogout } from '@/hooks/useApi'
 import { cn } from '@/lib/utils'
+import { authApi } from '@/api/auth'
+import { getApiErrorMessage } from '@/api/client'
 
 // ─── Settings Section ─────────────────────────────────────────────────────────
 
@@ -105,12 +107,13 @@ function Toggle({ enabled, onChange }: { enabled: boolean; onChange: (v: boolean
 // ─── Profile Section ──────────────────────────────────────────────────────────
 
 function ProfileSection() {
-  const { user } = useAuthStore()
+  const { user, setUser } = useAuthStore()
   const { isLoading } = useMe()
 
   const [name, setName] = useState(user?.name || '')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const initials = (user?.name || user?.email || 'U')
     .split(' ')
@@ -119,13 +122,21 @@ function ProfileSection() {
     .toUpperCase()
     .slice(0, 2)
 
+  // This used to be a fake 800ms timeout that showed "Saved" without
+  // sending anything, so name changes were lost on reload.
   const handleSave = async () => {
     setSaving(true)
-    // Simulate save — wire to real endpoint when available
-    await new Promise((r) => setTimeout(r, 800))
-    setSaving(false)
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
+    setSaveError(null)
+    try {
+      const updated = await authApi.updateProfile({ name: name.trim() })
+      setUser(updated)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch (err) {
+      setSaveError(getApiErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -200,11 +211,12 @@ function ProfileSection() {
         </div>
 
         {/* Save */}
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-3">
+          {saveError && <p className="text-xs text-destructive">{saveError}</p>}
           <Button
             size="sm"
             onClick={handleSave}
-            disabled={saving || isLoading}
+            disabled={saving || isLoading || name.trim().length < 2 || name.trim() === user?.name}
             className="gap-1.5"
           >
             {saving ? (
@@ -225,8 +237,6 @@ function ProfileSection() {
 // ─── Connected Services ───────────────────────────────────────────────────────
 
 function ConnectedServicesSection() {
-  const [googleConnected] = useState(false)
-
   return (
     <SettingsSection
       title="Connected Services"
@@ -238,30 +248,12 @@ function ConnectedServicesSection() {
           label="Google Photos"
           description="Import and sync photos from your Google Photos library"
         >
-          <div className="flex items-center gap-2 shrink-0">
-            {googleConnected ? (
-              <>
-                <span className="flex items-center gap-1 text-xs text-emerald-500 font-medium">
-                  <CheckCircle2 size={12} />
-                  Connected
-                </span>
-                <Button variant="outline" size="sm" className="text-xs h-7 px-2.5">
-                  Disconnect
-                </Button>
-              </>
-            ) : (
-              <>
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <AlertCircle size={12} />
-                  Not connected
-                </span>
-                <Button size="sm" className="text-xs h-7 px-2.5 gap-1">
-                  <Globe size={11} />
-                  Connect
-                </Button>
-              </>
-            )}
-          </div>
+          {/* Google Photos import isn't built yet (the backend has no
+              route for it), so this was a "Connect" button that did nothing. */}
+          <span className="flex items-center gap-1 text-xs text-muted-foreground shrink-0">
+            <AlertCircle size={12} />
+            Coming soon
+          </span>
         </SettingsRow>
       </div>
     </SettingsSection>

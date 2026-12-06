@@ -1,6 +1,7 @@
 import { fileTypeFromBuffer } from "file-type";
 import prisma from "../../config/database.js";
-import cloudinary from "../../config/cloudinary.js";
+import exifr from "exifr";
+import { storeImage, removeImage } from "../../config/storage.js";
 import qdrantClient, { COLLECTIONS } from "../../config/qdrant.js";
 import { enqueueHashJob } from "../../workers/queues/image.queue.js";
 import { NotFoundError, ValidationError, ForbiddenError } from "../../lib/errors.js";
@@ -62,25 +63,24 @@ async function validateImageBuffer(buffer, originalName) {
   return detected.mime;
 }
 
-async function uploadToCloudinary(buffer, filename, userId) {
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder: `photo-platform/${userId}`,
-        resource_type: "image",
-        eager: [{ width: 400, height: 400, crop: "fill", quality: "auto" }],
-        eager_async: false,
-        use_filename: true,
-        unique_filename: true,
-        filename_override: filename,
-      },
-      (error, result) => {
-        if (error) reject(error);
-        else resolve(result);
-      }
-    );
-    uploadStream.end(buffer);
-  });
+/**
+ * Reads capture time and GPS from EXIF. Upload never did this before, so
+ * every image had takenAt = null: event grouping (which buckets by time and
+ * location), "photos from 2023" search filters and On-This-Day memories had
+ * nothing to work with.
+ */
+async function extractExif(buffer) {
+  try {
+    const data = await exifr.parse(buffer, { tiff: true, exif: true, gps: true });
+    if (!data) return {};
+    const rawDate = data.DateTimeOriginal ?? data.CreateDate ?? data.ModifyDate;
+    const takenAt = rawDate instanceof Date && !isNaN(rawDate) ? rawDate : null;
+    const lat = Number.isFinite(data.latitude) ? Number(data.latitude.toFixed(6)) : null;
+    const lng = Number.isFinite(data.longitude) ? Number(data.longitude.toFixed(6)) : null;
+    return { takenAt, locationLat: lat, locationLng: lng };
+  } catch {
+    return {};
+  }
 }
 
 export async function uploadImages(files, userId) {
@@ -109,17 +109,23 @@ export async function uploadImages(files, userId) {
 async function uploadSingleImage(file, userId) {
   const { buffer, originalname } = file;
   const mimeType = await validateImageBuffer(buffer, originalname);
-  const cloudinaryResult = await uploadToCloudinary(buffer, originalname, userId);
+  const [stored, exif] = await Promise.all([
+    storeImage(buffer, originalname, userId, mimeType),
+    extractExif(buffer),
+  ]);
 
   const image = await prisma.$transaction(async (tx) => {
     const created = await tx.image.create({
       data: {
         userId,
         filename: originalname,
-        cloudinaryId: cloudinaryResult.public_id,
-        cloudinaryUrl: cloudinaryResult.secure_url,
-        width: cloudinaryResult.width,
-        height: cloudinaryResult.height,
+        cloudinaryId: stored.storageId,
+        cloudinaryUrl: stored.url,
+        width: stored.width,
+        height: stored.height,
+        takenAt: exif.takenAt ?? null,
+        locationLat: exif.locationLat ?? null,
+        locationLng: exif.locationLng ?? null,
         fileSize: BigInt(buffer.length),
         mimeType,
         source: "LOCAL",
@@ -167,6 +173,12 @@ async function uploadSingleImage(file, userId) {
   return serializeImage(image);
 }
 
+function buildImageOrderBy(sort = "date", order = "desc") {
+  const field = { date: "createdAt", name: "filename", size: "fileSize" }[sort] ?? "createdAt";
+  // id as a tie-breaker keeps cursor pagination stable.
+  return [{ [field]: order }, { id: order }];
+}
+
 export async function getImages(userId, query) {
   const limit = Math.min(
     query.limit ?? env.DEFAULT_PAGE_SIZE,
@@ -183,7 +195,7 @@ export async function getImages(userId, query) {
   const images = await prisma.image.findMany({
     where,
     select: imageSelectFields,
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    orderBy: buildImageOrderBy(query.sort, query.order),
     take: limit + 1,
     skip: query.cursor ? 1 : 0,
     ...(query.cursor && { cursor: { id: query.cursor } }),
@@ -243,6 +255,7 @@ export async function getImageProcessingStatus(imageId, userId) {
     select: {
       id: true,
       userId: true,
+      deletedAt: true,
       processingStatus: true,
       processingJobs: {
         select: {
@@ -259,7 +272,7 @@ export async function getImageProcessingStatus(imageId, userId) {
     },
   });
 
-  if (!image) throw new NotFoundError("Image");
+  if (!image || image.deletedAt) throw new NotFoundError("Image");
   if (image.userId !== userId) throw new ForbiddenError();
 
   return {
@@ -276,16 +289,21 @@ export async function deleteImage(imageId, userId) {
       id: true,
       userId: true,
       cloudinaryId: true,
+      deletedAt: true,
       faces: { select: { qdrantId: true } },
     },
   });
 
-  if (!image) throw new NotFoundError("Image");
+  if (!image || image.deletedAt) throw new NotFoundError("Image");
   if (image.userId !== userId) throw new ForbiddenError();
 
-  await cloudinary.uploader.destroy(image.cloudinaryId, {
-    resource_type: "image",
-  });
+  try {
+    await removeImage(image.cloudinaryId);
+  } catch (err) {
+    // Don't block the delete on a storage hiccup; the row is soft-deleted
+    // and the file can be cleaned up later.
+    logger.warn("Storage delete failed", { imageId, error: err.message });
+  }
 
   await cleanupQdrantForImages([image]);
 
@@ -307,14 +325,12 @@ export async function bulkDeleteImages(imageIds, userId) {
   if (images.length === 0) throw new NotFoundError("Images");
 
   const cloudinaryResults = await Promise.allSettled(
-    images.map((img) =>
-      cloudinary.uploader.destroy(img.cloudinaryId, { resource_type: "image" })
-    )
+    images.map((img) => removeImage(img.cloudinaryId))
   );
 
   cloudinaryResults.forEach((result, i) => {
     if (result.status === "rejected") {
-      logger.warn("Cloudinary delete failed during bulk delete", {
+      logger.warn("Storage delete failed during bulk delete", {
         cloudinaryId: images[i].cloudinaryId,
         error: result.reason?.message,
       });
@@ -366,11 +382,17 @@ export async function searchImagesByOcr(userId, query) {
   const limit = Math.min(query.limit ?? env.DEFAULT_PAGE_SIZE, env.MAX_PAGE_SIZE);
   const offset = query.offset ?? 0;
   const searchQuery = query.q.trim();
-  const tsQuery = searchQuery
+  // Raw user input went straight into to_tsquery(), so any query with
+  // tsquery syntax characters (e.g. "a&b", "it's", "bill:") made Postgres
+  // throw and the endpoint return 500. Keep only letters/digits per word.
+  const words = searchQuery
     .split(/\s+/)
-    .filter(Boolean)
-    .map((word) => `${word}:*`)
-    .join(" & ");
+    .map((w) => w.replace(/[^\p{L}\p{N}]/gu, ""))
+    .filter(Boolean);
+  if (words.length === 0) {
+    return { images: [], pagination: { nextOffset: null, hasNextPage: false, count: 0 } };
+  }
+  const tsQuery = words.map((word) => `${word}:*`).join(" & ");
 
   const rawResults = await prisma.$queryRaw`
     SELECT
@@ -403,7 +425,9 @@ export async function searchImagesByOcr(userId, query) {
     where: { id: { in: imageIds } },
     select: imageSelectFields,
   });
-  const imageMap = Object.fromEntries(images.map((img) => [img.id, img]));
+  // fileSize is a BigInt; returning it unserialized made res.json() throw
+  // ("Do not know how to serialize a BigInt") on every non-empty result.
+  const imageMap = Object.fromEntries(images.map((img) => [img.id, serializeImage(img)]));
   const orderedImages = trimmed.map((r) => imageMap[r.id]).filter(Boolean);
 
   return {
@@ -414,4 +438,74 @@ export async function searchImagesByOcr(userId, query) {
       count: orderedImages.length,
     },
   };
+}
+/**
+ * Duplicate groups found by the hash worker (exact SHA-256 matches and
+ * near-identical perceptual hashes). The worker has always computed these,
+ * but nothing exposed them, so users had no way to see or clean them up.
+ */
+export async function getDuplicateGroups(userId) {
+  const groups = await prisma.duplicateGroup.findMany({
+    where: { userId },
+    select: {
+      id: true,
+      type: true,
+      createdAt: true,
+      members: {
+        where: { image: { deletedAt: null } },
+        select: { image: { select: imageSelectFields } },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const live = groups
+    .map((g) => ({
+      id: g.id,
+      type: g.type,
+      createdAt: g.createdAt,
+      images: g.members
+        .map((m) => serializeImage(m.image))
+        .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
+    }))
+    .filter((g) => g.images.length > 1);
+
+  return {
+    groups: live,
+    totalGroups: live.length,
+    // Everything except the oldest copy in each group could be removed.
+    removableCount: live.reduce((n, g) => n + g.images.length - 1, 0),
+  };
+}
+
+/**
+ * Re-runs the whole AI pipeline (hash → OCR/CLIP/category/faces) for one
+ * image, e.g. after a FAILED job or a model/threshold change.
+ */
+export async function reprocessImage(imageId, userId) {
+  const image = await prisma.image.findUnique({
+    where: { id: imageId },
+    select: { id: true, userId: true, deletedAt: true },
+  });
+  if (!image || image.deletedAt) throw new NotFoundError("Image");
+  if (image.userId !== userId) throw new ForbiddenError();
+
+  await prisma.$transaction([
+    prisma.processingJob.updateMany({
+      where: { imageId },
+      data: { status: "QUEUED", error: null, startedAt: null, completedAt: null },
+    }),
+    prisma.processingJob.upsert({
+      where: { imageId_jobType: { imageId, jobType: "HASH" } },
+      create: { imageId, jobType: "HASH", status: "QUEUED" },
+      update: {},
+    }),
+    prisma.image.update({
+      where: { id: imageId },
+      data: { processingStatus: "PENDING" },
+    }),
+  ]);
+
+  await enqueueHashJob(imageId, String(Date.now()));
+  return { imageId, processingStatus: "PENDING" };
 }

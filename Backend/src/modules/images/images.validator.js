@@ -9,6 +9,10 @@ export const getImagesSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   source: z.enum(["LOCAL", "GOOGLE_PHOTOS"]).optional(),
   status: z.enum(["PENDING", "PROCESSING", "COMPLETED", "FAILED"]).optional(),
+  // The Gallery's sort menu sent these all along, but they weren't in the
+  // schema, so zod dropped them and "Oldest first"/"Name A-Z" did nothing.
+  sort: z.enum(["date", "name", "size"]).optional(),
+  order: z.enum(["asc", "desc"]).optional(),
 });
 
 export const getImageByIdSchema = z.object({

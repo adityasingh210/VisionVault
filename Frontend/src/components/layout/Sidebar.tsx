@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   Aperture,
   LogOut,
+  Copy,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useUIStore } from '@/store/uiStore'
@@ -30,6 +31,7 @@ const navItems = [
   { label: 'Categories', href: '/categories', icon: Tag },
   { label: 'Events', href: '/events', icon: Calendar },
   { label: 'Memories', href: '/memories', icon: Sparkles },
+  { label: 'Duplicates', href: '/duplicates', icon: Copy },
 ]
 
 export function Sidebar() {

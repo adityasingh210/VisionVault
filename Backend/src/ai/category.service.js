@@ -1,7 +1,7 @@
 import {
   generateImageEmbedding,
   generateTextEmbedding,
-  loadClipModels,
+  loadClipTextModel,
 } from "./clip.service.js";
 import logger from "../lib/logger.js";
 
@@ -31,7 +31,7 @@ let categoryEmbeddings = null;
 export async function loadCategoryEmbeddings() {
   if (categoryEmbeddings) return;
 
-  await loadClipModels();
+  await loadClipTextModel();
 
   logger.info("Computing category text embeddings", {
     count: CATEGORIES.length,
@@ -80,6 +80,7 @@ export function scoreAgainstCategories(embed, temperature = 1) {
  */
 
 const IMAGE_MIN_CONFIDENCE = 0.20;
+const IMAGE_TEMPERATURE = 0.01;
 
 export async function classifyImage(imageUrl) {
   if (!categoryEmbeddings) {
@@ -87,7 +88,11 @@ export async function classifyImage(imageUrl) {
   }
 
   const imageEmbed = await generateImageEmbedding(imageUrl);
-  const probabilities = scoreAgainstCategories(imageEmbed);
+  // CLIP's similarities sit in a narrow ~0.15-0.35 band. With temperature 1
+  // the softmax over 14 labels was almost flat (~0.07 each), nothing ever
+  // cleared IMAGE_MIN_CONFIDENCE (0.20), and every photo ended up "other".
+  // 0.01 matches CLIP's own trained logit scale (100).
+  const probabilities = scoreAgainstCategories(imageEmbed, IMAGE_TEMPERATURE);
   const filtered = probabilities
   .filter(c => c.confidence > IMAGE_MIN_CONFIDENCE && c.slug !== 'other')
   .sort((a, b) => b.confidence - a.confidence)
@@ -100,7 +105,9 @@ export async function classifyImage(imageUrl) {
 
 return filtered;
 }
-const TEXT_TEMPERATURE = 0.5;
+// Same flat-softmax problem for search queries: at 0.5 no query could reach
+// TEXT_MIN_CONFIDENCE, so the category signal only fired on exact aliases.
+const TEXT_TEMPERATURE = 0.02;
 const TEXT_MIN_CONFIDENCE = 0.35;
 
 /**

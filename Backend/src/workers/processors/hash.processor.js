@@ -7,25 +7,9 @@ import { enqueueCategoryJob } from "../queues/category.queue.js";
 import logger from "../../lib/logger.js";
 import { env } from "../../config/env.js";
 import { Jimp } from "jimp";
+import { fetchImageBuffer } from "../../lib/imageFetch.js";
 
 const AVERAGE_HASH_SIZE = 32;
-
-function toJpegUrl(url) {
-  return url.replace("/upload/", "/upload/f_jpg,q_auto/");
-}
-
-async function downloadImageBuffer(url) {
-  const response = await fetch(url);
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to download image: ${response.status} ${response.statusText} — ${url}`
-    );
-  }
-
-  const arrayBuffer = await response.arrayBuffer();
-  return Buffer.from(arrayBuffer);
-}
 
 function computeSha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
@@ -136,7 +120,7 @@ async function markImageProcessing(imageId) {
 }
 
 export async function processHashJob(job) {
-  const { imageId } = job.data;
+  const { imageId, runId = "0" } = job.data;
 
   logger.info("Processing hash job", { imageId, attempt: job.attemptsMade });
 
@@ -161,7 +145,7 @@ export async function processHashJob(job) {
 
   let buffer;
   try {
-    buffer = await downloadImageBuffer(toJpegUrl(image.cloudinaryUrl));
+    buffer = await fetchImageBuffer(image.cloudinaryUrl);
   } catch (err) {
     await updateJobStatus(imageId, "FAILED", `Download failed: ${err.message}`);
     await markImageFailed(imageId);
@@ -224,16 +208,16 @@ export async function processHashJob(job) {
   });
 
   await Promise.allSettled([
-    enqueueOcrJob(imageId).catch((err) =>
+    enqueueOcrJob(imageId, runId).catch((err) =>
       logger.error("Failed to enqueue OCR job", { imageId, error: err.message })
     ),
-    enqueueEmbeddingJob(imageId).catch((err) =>
+    enqueueEmbeddingJob(imageId, runId).catch((err) =>
       logger.error("Failed to enqueue embedding job", { imageId, error: err.message })
     ),
-    enqueueCategoryJob(imageId).catch((err) =>
+    enqueueCategoryJob(imageId, runId).catch((err) =>
       logger.error("Failed to enqueue category job", { imageId, error: err.message })
     ),
-    enqueueFaceJob(imageId).catch((err) =>
+    enqueueFaceJob(imageId, runId).catch((err) =>
       logger.error("Failed to enqueue face job", { imageId, error: err.message })
     ),
   ]);

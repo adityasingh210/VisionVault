@@ -12,3 +12,12 @@ export async function getCluster(req, res) {
   );
   return res.json(result);
 }
+
+export async function renameCluster(req, res) {
+  const result = await facesService.renameFaceCluster(
+    req.params.id,
+    req.user.id,
+    req.body.label
+  );
+  return res.json(result);
+}

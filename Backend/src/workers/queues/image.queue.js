@@ -26,14 +26,16 @@ export function getImageQueue() {
   return imageQueue;
 }
 
-export async function enqueueHashJob(imageId) {
+export async function enqueueHashJob(imageId, runId = "0") {
   const queue = getImageQueue();
 
   const job = await queue.add(
     "hash",
-    { imageId },
+    { imageId, runId },
     {
-      jobId: `hash_${imageId}`,
+      // runId makes a re-run (POST /images/:id/reprocess) a new job; with a
+      // fixed id BullMQ silently ignores the add while the old job is kept.
+      jobId: `hash_${imageId}_${runId}`,
     }
   );
 

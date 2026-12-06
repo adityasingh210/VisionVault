@@ -9,6 +9,7 @@ const WEIGHTS = {
   category:  0.15,
   event:     0.10,
   face:      0.05,
+  date:      0.40,
 };
 const SIGNAL_LIMIT = 100;
 // --- Semantic score thresholding -----------------------------------------
@@ -219,6 +220,47 @@ async function runSemanticSearch(intent, userId) {
   return scores;
 }
 
+/**
+ * "photos from june 2023" used to return nothing: after stop words the
+ * semantic query is just "june", which matches no image content, and every
+ * other signal needs content words too. When the query is ONLY a date, list
+ * the photos taken in that range instead.
+ */
+async function runDateSearch(intent, userId) {
+  const scores = new Map();
+  if (!intent.yearFilter && !intent.monthFilter) return scores;
+  const contentWords = intent.semanticQuery
+    .split(/\s+/)
+    .filter((w) => w && !(w in MONTH_MAP) && !/^\d+$/.test(w));
+  if (contentWords.length > 0) return scores;
+
+  const ranges = [];
+  const currentYear = new Date().getFullYear();
+  const years = intent.yearFilter
+    ? [intent.yearFilter]
+    : Array.from({ length: 21 }, (_, i) => currentYear - i);
+  for (const y of years) {
+    if (intent.monthFilter) {
+      ranges.push({ gte: new Date(Date.UTC(y, intent.monthFilter - 1, 1)), lt: new Date(Date.UTC(y, intent.monthFilter, 1)) });
+    } else {
+      ranges.push({ gte: new Date(Date.UTC(y, 0, 1)), lt: new Date(Date.UTC(y + 1, 0, 1)) });
+    }
+  }
+
+  try {
+    const images = await prisma.image.findMany({
+      where: { userId, deletedAt: null, OR: ranges.map((r) => ({ takenAt: r })) },
+      select: { id: true },
+      orderBy: { takenAt: "desc" },
+      take: SIGNAL_LIMIT,
+    });
+    for (const img of images) scores.set(img.id, 1.0);
+  } catch (err) {
+    logger.warn("Date search failed", { error: err.message });
+  }
+  return scores;
+}
+
 async function runOcrSearch(intent, userId) {
   const scores = new Map();
   if (!intent.ocrTerms.length) return scores;
@@ -383,6 +425,7 @@ function mergeScores(signalScores, intent) {
   add("category",  WEIGHTS.category,  signalScores.category);
   add("event",     WEIGHTS.event,     signalScores.event);
   add("face",      WEIGHTS.face,      signalScores.face);
+  add("date",      WEIGHTS.date,      signalScores.date ?? new Map());
 
   return Array.from(merged.entries())
     .map(([imageId, { score, signals }]) => ({ imageId, score, signals }))
@@ -432,15 +475,16 @@ export async function hybridSearch(query, userId, options = {}) {
       year: intent.yearFilter,
     },
   });
-  const [semantic, ocr, category, event, face] = await Promise.all([
+  const [semantic, ocr, category, event, face, date] = await Promise.all([
     runSemanticSearch(intent, userId),
     runOcrSearch(intent, userId),
     runCategorySearch(intent, userId),
     runEventSearch(intent, userId),
     runFaceSearch(intent, userId),
+    runDateSearch(intent, userId),
   ]);
 
-  const rankedIds = mergeScores({ semantic, ocr, category, event, face }, intent);
+  const rankedIds = mergeScores({ semantic, ocr, category, event, face, date }, intent);
 
   const totalCount = rankedIds.length;
   const pageIds = rankedIds.slice(offset, offset + limit);
@@ -477,6 +521,7 @@ export async function hybridSearch(query, userId, options = {}) {
   if (category.size) firedSignals.push("category");
   if (event.size) firedSignals.push("event");
   if (face.size) firedSignals.push("face");
+  if (date.size) firedSignals.push("date");
 
   return {
     results,

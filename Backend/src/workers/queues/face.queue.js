@@ -27,13 +27,13 @@ export function getFaceQueue() {
   return faceQueue;
 }
 
-export async function enqueueFaceJob(imageId) {
+export async function enqueueFaceJob(imageId, runId = "0") {
   const queue = getFaceQueue();
 
   const job = await queue.add(
     "face",
-    { imageId },
-    { jobId: `face_${imageId}` }
+    { imageId, runId },
+    { jobId: `face_${imageId}_${runId}` }
   );
 
   logger.debug("Face job enqueued", { imageId, jobId: job.id });

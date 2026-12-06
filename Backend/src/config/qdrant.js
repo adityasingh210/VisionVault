@@ -36,11 +36,15 @@ const payloadIndexes = {
   [COLLECTIONS.FACE_EMBEDDINGS]: [
     { field: "user_id", schema: "keyword" },
     { field: "cluster_id", schema: "keyword" },
+    { field: "image_id", schema: "keyword" },
   ],
 };
 
 export const qdrant = new QdrantClient({
   url: env.QDRANT_URL,
+  // Qdrant Cloud upgrades server versions on its own schedule; a newer
+  // server stays API-compatible, so skip the strict client/server check.
+  checkCompatibility: false,
   ...(env.QDRANT_API_KEY ? { apiKey: env.QDRANT_API_KEY } : {}),
 });
 
