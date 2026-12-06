@@ -29,13 +29,13 @@ export function getOcrQueue() {
   return ocrQueue;
 }
 
-export async function enqueueOcrJob(imageId) {
+export async function enqueueOcrJob(imageId, runId = "0") {
   const queue = getOcrQueue();
 
   const job = await queue.add(
     "ocr",
-    { imageId },
-    { jobId: `ocr_${imageId}` }
+    { imageId, runId },
+    { jobId: `ocr_${imageId}_${runId}` }
   );
 
   logger.debug("OCR job enqueued", { imageId, jobId: job.id });

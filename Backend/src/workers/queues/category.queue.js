@@ -29,13 +29,13 @@ export function getCategoryQueue() {
   return categoryQueue;
 }
 
-export async function enqueueCategoryJob(imageId) {
+export async function enqueueCategoryJob(imageId, runId = "0") {
   const queue = getCategoryQueue();
 
   const job = await queue.add(
     "category",
-    { imageId },
-    { jobId: `category_${imageId}`}
+    { imageId, runId },
+    { jobId: `category_${imageId}_${runId}`}
   );
 
   logger.debug("Category job enqueued", { imageId, jobId: job.id });
