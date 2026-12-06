@@ -14,11 +14,16 @@ let visionModel = null;
 let textLoading = null;
 let visionLoading = null;
 
+// When true (API on a small host), text embeddings are computed by the worker
+// over Redis instead of loading the CLIP text model in this process.
+const REMOTE_TEXT = process.env.REMOTE_TEXT_EMBEDDINGS === "true";
+
 // Text and vision halves load separately: the API server only needs the text
 // encoder (search queries), so it no longer pays for the vision model's
 // memory. The worker loads both. A failed load resets so it can be retried
 // (before, one failed download left a rejected promise cached forever).
 export function loadClipTextModel() {
+  if (REMOTE_TEXT) return Promise.resolve();
   if (tokenizer && textModel) return Promise.resolve();
   if (!textLoading) {
     textLoading = (async () => {
@@ -97,6 +102,10 @@ export async function generateImageEmbedding(imageUrl) {
 }
 
 export async function generateTextEmbedding(text) {
+  if (REMOTE_TEXT) {
+    const { embedTextRemote } = await import("../workers/queues/text-embedding.queue.js");
+    return embedTextRemote(text);
+  }
   if (!textModel || !tokenizer) await loadClipTextModel();
   const textInputs = tokenizer([text], { padding: true, truncation: true });
   const { text_embeds } = await textModel(textInputs);
