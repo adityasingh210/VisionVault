@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { getThumbnailUrl } from '@/lib/cloudinary'
+import { getThumbnailUrl, getScaledUrl } from '@/lib/cloudinary'
 import {
   Users,
   ChevronLeft,
@@ -9,11 +9,13 @@ import {
   User,
   Pencil,
   AlertCircle,
+  Check,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/layout/EmptyState'
-import { useFaceClusters, useFaceCluster } from '@/hooks/useApi'
+import { useFaceClusters, useFaceCluster, useRenameFaceCluster } from '@/hooks/useApi'
+import { getApiErrorMessage } from '@/api/client'
 import { cn } from '@/lib/utils'
 import type { FaceCluster, Image } from '@/types'
 
@@ -77,6 +79,45 @@ function Lightbox({
   )
 }
 
+/**
+ * Shows just the face (with some margin) from the person's photo, using the
+ * bounding box from face detection. Falls back to the whole photo.
+ */
+function FaceThumb({ cluster, alt }: { cluster: FaceCluster; alt: string }) {
+  const img = cluster.representativeImage
+  const face = cluster.representativeFace
+  if (!img?.cloudinaryUrl) {
+    return (
+      <div className="w-full h-full flex items-center justify-center">
+        <User size={32} className="text-muted-foreground" />
+      </div>
+    )
+  }
+  if (!face || !img.width || !img.height) {
+    return <img src={getThumbnailUrl(img.cloudinaryUrl)} alt={alt} className="w-full h-full object-cover" loading="lazy" />
+  }
+  const side = Math.min(Math.max(face.w, face.h) * 1.6, img.width, img.height)
+  const cx = face.x + face.w / 2
+  const cy = face.y + face.h / 2
+  const left = Math.min(Math.max(cx - side / 2, 0), img.width - side)
+  const top = Math.min(Math.max(cy - side / 2, 0), img.height - side)
+  return (
+    <div className="relative w-full h-full overflow-hidden">
+      <img
+        src={getScaledUrl(img.cloudinaryUrl)}
+        alt={alt}
+        loading="lazy"
+        className="absolute max-w-none"
+        style={{
+          width: `${(img.width / side) * 100}%`,
+          left: `${(-left / side) * 100}%`,
+          top: `${(-top / side) * 100}%`,
+        }}
+      />
+    </div>
+  )
+}
+
 function PersonCard({
   cluster,
   onClick,
@@ -84,11 +125,6 @@ function PersonCard({
   cluster: FaceCluster
   onClick: () => void
 }) {
-  // Confirmed exact backend shape: `faceCount` and `representativeImage.cloudinaryUrl`
-  // — no other field-name aliases exist, so read them directly.
-  const thumbnail = cluster.representativeImage?.cloudinaryUrl
-    ? getThumbnailUrl(cluster.representativeImage.cloudinaryUrl)
-    : null
   const name = cluster.label || 'Unknown Person'
   const count = cluster.faceCount ?? 0
 
@@ -100,18 +136,7 @@ function PersonCard({
       {/* Avatar */}
       <div className="relative">
         <div className="w-20 h-20 rounded-full overflow-hidden bg-surface-2 ring-2 ring-border group-hover:ring-primary/40 transition-all duration-200">
-          {thumbnail ? (
-            <img
-              src={thumbnail}
-              alt={name}
-              className="w-full h-full object-cover"
-              loading="lazy"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <User size={32} className="text-muted-foreground" />
-            </div>
-          )}
+          <FaceThumb cluster={cluster} alt={name} />
         </div>
         {/* Photo count badge */}
         {count > 0 && (
@@ -141,6 +166,23 @@ function PersonDetail({
 }) {
   const { data, isLoading, isError, error } = useFaceCluster(clusterId)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const rename = useRenameFaceCluster()
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+
+  const startEditing = () => {
+    setDraft(data?.label ?? '')
+    rename.reset()
+    setEditing(true)
+  }
+
+  const saveName = () => {
+    const label = draft.trim()
+    rename.mutate(
+      { id: clusterId, label: label.length ? label : null },
+      { onSuccess: () => setEditing(false) }
+    )
+  }
 
   const name = data?.label || 'Unknown Person'
   const images = data?.images ?? []
@@ -178,8 +220,34 @@ function PersonDetail({
           <div className="min-w-0">
             {isLoading ? (
               <Skeleton className="h-5 w-32 mb-1" />
+            ) : editing ? (
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(e) => { e.preventDefault(); saveName() }}
+              >
+                <input
+                  autoFocus
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false) }}
+                  maxLength={100}
+                  placeholder="Who is this?"
+                  aria-label="Person name"
+                  className="h-8 w-48 rounded-md border border-border bg-surface-2 px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <Button type="submit" size="sm" disabled={rename.isPending} className="gap-1">
+                  <Check size={13} />
+                  {rename.isPending ? 'Saving' : 'Save'}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+              </form>
             ) : (
               <h2 className="text-lg font-semibold text-foreground truncate">{name}</h2>
+            )}
+            {rename.isError && (
+              <p className="text-xs text-destructive mt-1">{getApiErrorMessage(rename.error)}</p>
             )}
             {!isLoading && !isError && (
               <p className="text-xs text-muted-foreground">
@@ -188,10 +256,10 @@ function PersonDetail({
             )}
           </div>
         </div>
-        {!isLoading && !isError && (
-          <Button variant="outline" size="sm" className="shrink-0 gap-1.5">
+        {!isLoading && !isError && !editing && (
+          <Button variant="outline" size="sm" className="shrink-0 gap-1.5" onClick={startEditing}>
             <Pencil size={13} />
-            Rename
+            {data?.label ? 'Rename' : 'Add name'}
           </Button>
         )}
       </div>
@@ -296,7 +364,7 @@ export default function PeoplePage() {
         <div>
           <h1 className="text-2xl font-bold text-foreground mb-1">People</h1>
           <p className="text-sm text-muted-foreground">
-            Faces automatically grouped by AI face clustering
+            Faces automatically grouped by AI face clustering. Name someone to search "photos with &lt;name&gt;".
           </p>
         </div>
         {!isLoading && !isError && clusters && clusters.length > 0 && (

@@ -344,8 +344,17 @@ function PeopleSection() {
             key={person.id}
             className="flex flex-col items-center gap-2 rounded-xl border border-border bg-card p-4 text-center"
           >
-            <div className="w-12 h-12 rounded-full bg-secondary flex items-center justify-center">
-              <Users size={20} className="text-muted-foreground" />
+            <div className="w-12 h-12 rounded-full bg-secondary flex items-center justify-center overflow-hidden">
+              {person.coverImage?.cloudinaryUrl ? (
+                <img
+                  src={getThumbnailUrl(person.coverImage.cloudinaryUrl)}
+                  alt={person.name || 'Person'}
+                  className="w-full h-full object-cover"
+                  loading="lazy"
+                />
+              ) : (
+                <Users size={20} className="text-muted-foreground" />
+              )}
             </div>
             <p className="text-sm font-medium text-foreground truncate w-full">
               {person.name || 'Unknown'}
@@ -502,7 +511,7 @@ function MonthlySection() {
               <div className="p-3 flex items-center justify-between">
                 <p className="text-sm font-medium text-foreground">{formatMonth(m.month)}</p>
                 <p className="text-xs text-muted-foreground">
-                  {m.images.length} {m.images.length === 1 ? 'photo' : 'photos'}
+                  {m.imageCount ?? m.images.length} {(m.imageCount ?? m.images.length) === 1 ? 'photo' : 'photos'}
                 </p>
               </div>
             </button>
